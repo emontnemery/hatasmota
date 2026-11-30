@@ -113,7 +113,10 @@ class TasmotaUpdate(TasmotaAvailability, TasmotaEntity):
     """Tasmota firmware update.
 
     STATUS2 is polled when the device comes online, which includes every restart.
-    The state callback is called with a TasmotaFirmware for each STATUS2 message.
+    Devices with deep sleep enabled are never polled, users of this class need to
+    call poll_status on such devices.
+    The state callback is called for each STATUS2 message, with a TasmotaFirmware,
+    or with None if the firmware version could not be parsed.
     """
 
     _cfg: TasmotaUpdateConfig
@@ -134,9 +137,7 @@ class TasmotaUpdate(TasmotaAvailability, TasmotaEntity):
 
         def status_message_received(msg: ReceiveMessage) -> None:
             """Handle a STATUS2 message."""
-            if (firmware := parse_status_firmware(msg.payload)) is None:
-                _LOGGER.debug("[%s] Unknown firmware version", self._cfg.mac)
-                return
+            firmware = parse_status_firmware(msg.payload)
             self._firmware = firmware
             if self._on_state_callback:
                 self._on_state_callback(firmware)
