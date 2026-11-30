@@ -6,7 +6,7 @@ from itertools import chain
 import json
 import logging
 
-import voluptuous as vol
+import probatio
 
 from . import config_validation as cv
 from .button import TasmotaButtonTrigger, TasmotaButtonTriggerConfig
@@ -82,9 +82,9 @@ from .switch import (
 from .trigger import TasmotaTrigger, TasmotaTriggerConfig
 from .utils import discovery_topic_get_mac, discovery_topic_is_device_config
 
-TASMOTA_OPTIONS_SCHEMA = vol.Schema(
+TASMOTA_OPTIONS_SCHEMA = probatio.Schema(
     {
-        vol.Optional(
+        probatio.Optional(
             OPTION_MQTT_RESPONSE, default=0
         ): cv.bit,  # Added in Tasmota 9.0.0.4
         OPTION_BUTTON_SWAP: cv.bit,
@@ -94,36 +94,36 @@ TASMOTA_OPTIONS_SCHEMA = vol.Schema(
         OPTION_HASS_LIGHT: cv.bit,
         OPTION_PWM_MULTI_CHANNELS: cv.bit,
         OPTION_MQTT_BUTTONS: cv.bit,
-        vol.Optional(
+        probatio.Optional(
             OPTION_SHUTTER_MODE, default=0
         ): cv.bit,  # Removed in Tasmota 9.0.0.3
         OPTION_REDUCED_CT_RANGE: cv.bit,
-        vol.Optional(
+        probatio.Optional(
             OPTION_MQTT_SWITCHES, default=0
         ): cv.bit,  # Added in Tasmota 9.0.0.4
-        vol.Optional(
+        probatio.Optional(
             OPTION_FADE_FIXED_DURATION, default=0
         ): cv.bit,  # Added in Tasmota 9.3.0
     },
     required=True,
-    extra=vol.ALLOW_EXTRA,
+    extra=probatio.ALLOW_EXTRA,
 )
 
-TASMOTA_DISCOVERY_SCHEMA = vol.Schema(
+TASMOTA_DISCOVERY_SCHEMA = probatio.Schema(
     {
-        vol.Optional(
+        probatio.Optional(
             CONF_BATTERY, default=0
         ): cv.positive_int,  # Added in Tasmota 13.0.0.3
-        vol.Optional(
+        probatio.Optional(
             CONF_DEEP_SLEEP, default=0
         ): cv.positive_int,  # Added in Tasmota 13.1.0
-        CONF_BUTTON: vol.All(cv.ensure_list, [cv.positive_int]),
+        CONF_BUTTON: probatio.All(cv.ensure_list, [cv.positive_int]),
         CONF_DEVICENAME: cv.string,
-        CONF_FRIENDLYNAME: vol.All(cv.ensure_list, [cv.optional_string]),
+        CONF_FRIENDLYNAME: probatio.All(cv.ensure_list, [cv.optional_string]),
         CONF_FULLTOPIC: cv.string,
         CONF_HOSTNAME: cv.string,
-        vol.Optional(CONF_IFAN, default=0): cv.bit,  # Added in Tasmota 9.0.0.4
-        vol.Optional(CONF_CAM, default=0): cv.bit,
+        probatio.Optional(CONF_IFAN, default=0): cv.bit,  # Added in Tasmota 9.0.0.4
+        probatio.Optional(CONF_CAM, default=0): cv.bit,
         CONF_IP: cv.string,
         CONF_LIGHT_SUBTYPE: cv.positive_int,
         CONF_LINK_RGB_CT: cv.bit,
@@ -132,18 +132,18 @@ TASMOTA_DISCOVERY_SCHEMA = vol.Schema(
         CONF_OFFLINE: cv.string,
         CONF_ONLINE: cv.string,
         CONF_OPTIONS: TASMOTA_OPTIONS_SCHEMA,
-        CONF_PREFIX: vol.All(cv.ensure_list, [cv.string]),
-        CONF_RELAY: vol.All(cv.ensure_list, [cv.positive_int]),
-        vol.Optional(CONF_SHUTTER_OPTIONS, default=[]): vol.All(
+        CONF_PREFIX: probatio.All(cv.ensure_list, [cv.string]),
+        CONF_RELAY: probatio.All(cv.ensure_list, [cv.positive_int]),
+        probatio.Optional(CONF_SHUTTER_OPTIONS, default=[]): probatio.All(
             cv.ensure_list, [cv.positive_int]
         ),  # Added in Tasmota 9.2
-        CONF_STATE: vol.All(cv.ensure_list, [cv.string]),
-        vol.Optional(CONF_SHUTTER_TILT, default=[]): vol.All(
+        CONF_STATE: probatio.All(cv.ensure_list, [cv.string]),
+        probatio.Optional(CONF_SHUTTER_TILT, default=[]): probatio.All(
             cv.ensure_list, [[int]]
         ),  # Added in Tasmota 11.x
         CONF_SW_VERSION: cv.string,
-        CONF_SWITCH: vol.All(cv.ensure_list, [int]),
-        vol.Optional(CONF_SWITCHNAME, default=[]): vol.All(
+        CONF_SWITCH: probatio.All(cv.ensure_list, [int]),
+        probatio.Optional(CONF_SWITCHNAME, default=[]): probatio.All(
             cv.ensure_list, [cv.optional_string]
         ),  # Added in Tasmota 9.0.0.4
         CONF_TOPIC: cv.string,
@@ -151,16 +151,16 @@ TASMOTA_DISCOVERY_SCHEMA = vol.Schema(
         CONF_VERSION: 1,
     },
     required=True,
-    extra=vol.ALLOW_EXTRA,
+    extra=probatio.ALLOW_EXTRA,
 )
 
-TASMOTA_SENSOR_DISCOVERY_SCHEMA = vol.Schema(
+TASMOTA_SENSOR_DISCOVERY_SCHEMA = probatio.Schema(
     {
         CONF_SENSOR: dict,
         CONF_VERSION: 1,
     },
     required=True,
-    extra=vol.ALLOW_EXTRA,
+    extra=probatio.ALLOW_EXTRA,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -220,7 +220,7 @@ class TasmotaDiscovery:
                 if _payload:
                     try:
                         payload = TasmotaDiscoveryMsg(json.loads(_payload))
-                    except ValueError:
+                    except (ValueError, probatio.Invalid):
                         _LOGGER.warning(
                             "Invalid discovery message %s: '%s'", mac, _payload
                         )
