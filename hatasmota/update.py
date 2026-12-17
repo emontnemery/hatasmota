@@ -91,9 +91,9 @@ MIN_MARKED_RELEASE_VERSION = (14, 0, 0)
 #   -DCODE_IMAGE_STR of each env
 # - tasmota/include/tasmota_configurations.h, tasmota_configurations_ESP32.h:
 #   CODE_IMAGE_STR set by the FIRMWARE_* define of each env
-# Not listed on purpose: "minimal" and "safeboot" (intermediate images, see
-# InstallBlocker). The OTA_URL of env tasmota-AD contains the typo "tasmot-AD";
-# it does not match and is rejected.
+# Not listed on purpose: "minimal" and "safeboot", see INTERMEDIATE_IMAGES. The
+# OTA_URL of env tasmota-AD contains the typo "tasmot-AD"; it does not match and
+# is rejected.
 _LANGUAGE = r"(?:-[A-Z]{2})?"
 OFFICIAL_RELEASE_IMAGES: dict[str, dict[str, str]] = {
     FAMILY_ESP8266: {
@@ -135,10 +135,19 @@ UPGRADE_SUCCESSFUL_PREFIX = "Successful"
 UPGRADE_FAILED_PREFIX = "Failed"
 UPGRADE_REJECTED_PREFIX = "1 or >"
 UPGRADE_URL_SEPARATOR = " from "
-# Images a device runs only during its own upgrade: ESP8266 devices without
-# enough flash first install tasmota-minimal, ESP32 devices with a single
-# OTA partition restart into safeboot to download the new image.
-INTERMEDIATE_IMAGES = ("minimal", "safeboot")
+# Images a device runs only during its own upgrade, mapped to their chip family:
+# ESP8266 devices without enough flash first install tasmota-minimal, ESP32
+# devices with a single OTA partition restart into safeboot to download the new
+# image. If that download fails, the device stays in the intermediate image until
+# it gets another Upgrade 1.
+INTERMEDIATE_IMAGES = {"minimal": FAMILY_ESP8266, "safeboot": FAMILY_ESP32}
+# tasmota-minimal only has the commands it needs for the upgrade, see
+# kTasmotaCommands in tasmota/tasmota_support/support_command.ino. Its version is
+# only reported in INFO1 after a restart, it answers the STATUS2 poll with
+# {"Command":"Unknown","Input":"STATUS 2"}.
+MINIMAL_IMAGE = "minimal"
+UNKNOWN_COMMAND = "Unknown"
+STATUS2_POLL_INPUT = "STATUS 2"
 
 
 class InstallBlocker(StrEnum):
@@ -152,9 +161,6 @@ class InstallBlocker(StrEnum):
     DEVELOPMENT_BUILD = "development_build"
     # 9.1.0 to 13.x: official builds are not marked, can't tell from self-built
     RELEASE_NOT_IDENTIFIABLE = "release_not_identifiable"
-    # Intermediate images which are not meant to stay on a device
-    MINIMAL_BUILD = "minimal_build"
-    SAFEBOOT_BUILD = "safeboot_build"
     # No release marker: self-built firmware
     CUSTOM_BUILD = "custom_build"
     # Release marker, but image or chip family unknown to this library
@@ -186,8 +192,9 @@ class UpgradeResult:
 class TasmotaFirmware:
     """Firmware version reported by a device."""
 
-    # Numeric version, e.g. "15.2.0", or "15.2.0.3" for a development build
-    version: str
+    # Numeric version, e.g. "15.2.0", or "15.2.0.3" for a development build. None
+    # for tasmota-minimal which hasn't reported its version since it booted.
+    version: str | None
     # Build tag, e.g. "release-tasmota", "85cff52-tasmota32" or "tasmota"
     build_tag: str
     # STATUS2 "Hardware", e.g. "ESP8266EX" or "ESP32-C3"
@@ -218,7 +225,9 @@ class TasmotaFirmware:
 
     @property
     def version_tuple(self) -> tuple[int, ...]:
-        """Return the version as tuple of ints."""
+        """Return the version as tuple of ints, empty if the version is unknown."""
+        if self.version is None:
+            return ()
         return tuple(int(part) for part in self.version.split("."))
 
     @property
@@ -235,9 +244,13 @@ class TasmotaFirmware:
 
     @property
     def family(self) -> str | None:
-        """Return the chip family reported in "Hardware"."""
+        """Return the chip family reported in "Hardware".
+
+        INFO1 doesn't contain the hardware, but intermediate images only exist for
+        one chip family.
+        """
         if self.hardware is None:
-            return None
+            return INTERMEDIATE_IMAGES.get(self.image)
         for family, prefixes in HARDWARE_PREFIXES.items():
             if self.hardware.startswith(prefixes):
                 return family
@@ -268,6 +281,10 @@ def get_install_blocker(firmware: TasmotaFirmware | None) -> InstallBlocker | No
     """Return why the firmware must not be upgraded, None if it may be."""
     if firmware is None:
         return InstallBlocker.UNKNOWN_FIRMWARE
+    if firmware.is_intermediate:
+        # Upgrade 1 continues the device's upgrade. The version of the image doesn't
+        # matter, safeboot is as old as the first firmware flashed to the device.
+        return None
     version = firmware.version_tuple
     if version[:3] < MIN_OTA_VERSION:
         return InstallBlocker.VERSION_TOO_OLD
@@ -275,10 +292,6 @@ def get_install_blocker(firmware: TasmotaFirmware | None) -> InstallBlocker | No
         return InstallBlocker.DEVELOPMENT_BUILD
     if version < MIN_MARKED_RELEASE_VERSION:
         return InstallBlocker.RELEASE_NOT_IDENTIFIABLE
-    if firmware.image == INTERMEDIATE_IMAGES[0]:
-        return InstallBlocker.MINIMAL_BUILD
-    if firmware.image == INTERMEDIATE_IMAGES[1]:
-        return InstallBlocker.SAFEBOOT_BUILD
     if not firmware.is_release:
         return InstallBlocker.CUSTOM_BUILD
     if (family := firmware.family) is None or firmware.image not in (
@@ -293,20 +306,31 @@ def is_official_ota_url(url: str, firmware: TasmotaFirmware) -> bool:
 
     The url is expected to be the compile-time default OtaUrl of the firmware, as
     reported after ``OtaUrl 1``. Only use it if get_install_blocker returns None.
+
+    For an intermediate image, the url is expected to be the configured OtaUrl, as
+    reported by get_ota_url: the compile-time default is the intermediate image
+    itself. The image doesn't tell the variant of the device, so the url may be any
+    release image for the chip family.
     """
     if get_install_blocker(firmware) is not None:
         return False
     if not (match := OTA_URL_PATTERN.match(url)):
         return False
-    family = firmware.family
-    assert family is not None
+    if (family := firmware.family) is None:
+        return False
     if (
         match.group("directory") != OTA_DIRECTORY[family]
         or match.group("extension") != OTA_EXTENSION[family]
     ):
         return False
-    file_pattern = OFFICIAL_RELEASE_IMAGES[family][firmware.image]
-    return re.fullmatch(file_pattern, match.group("file")) is not None
+    images = OFFICIAL_RELEASE_IMAGES[family]
+    file_patterns = (
+        images.values() if firmware.is_intermediate else (images[firmware.image],)
+    )
+    return any(
+        re.fullmatch(file_pattern, match.group("file")) is not None
+        for file_pattern in file_patterns
+    )
 
 
 def parse_upgrade_result(message: str) -> UpgradeResult | None:
@@ -364,6 +388,8 @@ class TasmotaUpdate(TasmotaAvailability, TasmotaEntity):
     call poll_status on such devices.
     The state callback is called for each STATUS2 message and after a boot, with a
     TasmotaFirmware, or with None if the firmware version could not be parsed.
+    tasmota-minimal doesn't answer STATUS2, the callback then gets a TasmotaFirmware
+    for the minimal image, with the version from INFO1 or None.
     The restart callback is called with a TasmotaFirmware when the device has
     booted, and the upgrade callback with an UpgradeResult.
 
@@ -432,6 +458,16 @@ class TasmotaUpdate(TasmotaAvailability, TasmotaEntity):
             if self._on_state_callback:
                 self._on_state_callback(firmware)
 
+        def minimal_status_received() -> None:
+            """Handle the STATUS2 poll answered by tasmota-minimal.
+
+            Keep the version if INFO1 has already reported it.
+            """
+            if self._firmware is None or self._firmware.image != MINIMAL_IMAGE:
+                self._firmware = TasmotaFirmware(version=None, build_tag=MINIMAL_IMAGE)
+            if self._on_state_callback:
+                self._on_state_callback(self._firmware)
+
         def result_message_received(msg: ReceiveMessage) -> None:
             """Handle a command result (RESULT, or OTAURL/UPGRADE with SetOption4)."""
             try:
@@ -439,6 +475,12 @@ class TasmotaUpdate(TasmotaAvailability, TasmotaEntity):
             except json.decoder.JSONDecodeError:
                 return
             if not isinstance(payload, dict):
+                return
+            if (
+                payload.get("Command") == UNKNOWN_COMMAND
+                and payload.get("Input") == STATUS2_POLL_INPUT
+            ):
+                minimal_status_received()
                 return
             ota_url = payload.get(COMMAND_OTA_URL)
             if (
@@ -511,6 +553,8 @@ class TasmotaUpdate(TasmotaAvailability, TasmotaEntity):
 
     async def reset_ota_url(self, timeout: float = 10) -> str:
         """Reset OtaUrl to the firmware's compile-time default and return it.
+
+        Don't use it for an intermediate image, its default is the image itself.
 
         Raises TimeoutError if the device doesn't answer.
         """
